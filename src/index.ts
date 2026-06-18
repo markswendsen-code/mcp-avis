@@ -550,15 +550,59 @@ async function createReservation(args: {
     }
   }
 
-  const currentUrl = p.url();
+  // confirm === true (gate enforced in dispatch): submit the final booking.
+  let submitted = false;
+  const finalSubmitSelectors = [
+    'button:has-text("Complete Booking")',
+    'button:has-text("Confirm Reservation")',
+    'button:has-text("Confirm Booking")',
+    'button:has-text("Reserve Now")',
+    'button:has-text("Complete Reservation")',
+    'button:has-text("Book Now")',
+    'button[type="submit"]',
+  ];
+  for (const sel of finalSubmitSelectors) {
+    try {
+      await p.click(sel, { timeout: 3000 });
+      submitted = true;
+      break;
+    } catch { /* try next */ }
+  }
+
+  if (!submitted) {
+    return {
+      success: false,
+      isError: true,
+      error:
+        "Could not find a final booking/confirm button on avis.com. The reservation was NOT completed. Verify on avis.com.",
+      url: p.url(),
+    };
+  }
+
+  await p.waitForTimeout(5000);
+
+  // VERIFY: read a real confirmation number from the page.
   const pageContent = await p.textContent('body') ?? '';
+  const confMatch = pageContent.match(
+    /(?:confirmation|reservation)\s*(?:#|number|no\.?)?\s*[:#]?\s*([A-Z0-9]{6,})/i
+  );
+
+  if (confMatch && confMatch[1]) {
+    return {
+      success: true,
+      status: "confirmed",
+      confirmation_number: confMatch[1],
+      message: `Avis reservation confirmed. Confirmation number: ${confMatch[1]}.`,
+      url: p.url(),
+    };
+  }
 
   return {
-    status: "booking_in_progress",
-    message: "Driver details filled. Please review and confirm the booking on the page.",
-    url: currentUrl,
-    form_state: pageContent.length > 100 ? "form_loaded" : "unknown",
-    note: "This tool fills in the booking form but requires final confirmation. Check the browser window to complete the reservation.",
+    success: false,
+    isError: true,
+    error:
+      "Booking was submitted but no Avis confirmation number could be read from the page. The reservation may or may NOT have completed \u2014 verify immediately on avis.com.",
+    url: p.url(),
   };
 }
 
@@ -619,19 +663,29 @@ async function cancelReservation(args: {
     const resultText = await p.textContent('body') ?? '';
     const cancelled = resultText.toLowerCase().includes('cancel') && resultText.toLowerCase().includes('success');
 
+    if (cancelled) {
+      return {
+        success: true,
+        confirmation_number: args.confirmation_number,
+        status: "cancelled",
+        message: `Reservation ${args.confirmation_number} cancellation confirmed by avis.com.`,
+        url: p.url(),
+      };
+    }
+
     return {
+      success: false,
+      isError: true,
       confirmation_number: args.confirmation_number,
-      status: cancelled ? "cancelled" : "unknown",
-      message: cancelled
-        ? `Reservation ${args.confirmation_number} has been cancelled.`
-        : "Please check the page — cancellation may require manual confirmation.",
+      error: `Cancellation of reservation ${args.confirmation_number} could not be verified. It may NOT have been cancelled. Verify on avis.com.`,
       url: p.url(),
     };
   } catch {
     return {
+      success: false,
+      isError: true,
       confirmation_number: args.confirmation_number,
-      status: "manual_required",
-      message: "Could not automatically cancel. Please visit the cancellation page and cancel manually.",
+      error: "Could not automatically cancel the reservation. It was NOT cancelled. Please cancel manually on avis.com.",
       url: p.url(),
     };
   }
@@ -848,10 +902,15 @@ const TOOLS: Tool[] = [
   },
   {
     name: "create_reservation",
-    description: "Book a rental car on avis.com. Fills in the booking form with driver details. Requires AVIS_EMAIL and AVIS_PASSWORD for account booking or can proceed as guest.",
+    description: "Book a rental car on avis.com. This is a paid, committing action. Requires confirm:true to actually submit the booking; otherwise returns a preview only. Requires AVIS_EMAIL and AVIS_PASSWORD for account booking or can proceed as guest.",
     inputSchema: {
       type: "object",
       properties: {
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually submit the booking. If false or omitted, returns a preview only and does NOT book.",
+          default: false,
+        },
         pickup_location: {
           type: "string",
           description: "Pickup location — city name or airport code",
@@ -911,7 +970,7 @@ const TOOLS: Tool[] = [
   },
   {
     name: "cancel_reservation",
-    description: "Cancel an existing Avis rental reservation by confirmation number.",
+    description: "Cancel an existing Avis rental reservation by confirmation number. This is an irreversible action. Requires confirm:true to actually cancel; otherwise returns a preview only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -922,6 +981,11 @@ const TOOLS: Tool[] = [
         last_name: {
           type: "string",
           description: "Last name on the reservation (may be required without login)",
+        },
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually cancel. If false or omitted, returns a preview only and does NOT cancel.",
+          default: false,
         },
       },
       required: ["confirmation_number"],
@@ -981,9 +1045,37 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         result = await getReservations();
         break;
       case "create_reservation":
+        if ((args as { confirm?: boolean })?.confirm !== true) {
+          const a = args as Record<string, unknown>;
+          result = {
+            preview: true,
+            action: "create_reservation",
+            message:
+              "PREVIEW ONLY. This WOULD book an Avis rental car and may charge you. No reservation has been made. Re-run with confirm:true to actually book.",
+            pickup_location: a.pickup_location,
+            return_location: a.return_location ?? a.pickup_location,
+            pickup_date: a.pickup_date,
+            return_date: a.return_date,
+            car_class: a.car_class,
+            driver: `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim(),
+            extras: a.extras ?? [],
+          };
+          break;
+        }
         result = await createReservation(args as Parameters<typeof createReservation>[0]);
         break;
       case "cancel_reservation":
+        if ((args as { confirm?: boolean })?.confirm !== true) {
+          const a = args as Record<string, unknown>;
+          result = {
+            preview: true,
+            action: "cancel_reservation",
+            confirmation_number: a.confirmation_number,
+            message:
+              `PREVIEW ONLY. This WOULD cancel Avis reservation ${a.confirmation_number}. This is irreversible. No cancellation has been performed. Re-run with confirm:true to actually cancel.`,
+          };
+          break;
+        }
         result = await cancelReservation(args as Parameters<typeof cancelReservation>[0]);
         break;
       case "get_locations":

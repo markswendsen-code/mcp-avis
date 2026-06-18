@@ -1,6 +1,6 @@
 {
   "name": "@striderlabs/mcp-avis",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server connector for Avis car rental — search cars, manage reservations, and check loyalty status via Playwright browser automation",
   "main": "dist/index.js",
   "bin": {
@@ -11,7 +11,13 @@
     "pack": "npm run build && npm pack",
     "start": "node dist/index.js"
   },
-  "keywords": ["mcp", "avis", "car-rental", "playwright", "modelcontextprotocol"],
+  "keywords": [
+    "mcp",
+    "avis",
+    "car-rental",
+    "playwright",
+    "modelcontextprotocol"
+  ],
   "author": "StriderLabs",
   "license": "MIT",
   "dependencies": {
